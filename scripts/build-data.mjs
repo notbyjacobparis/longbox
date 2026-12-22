@@ -30,10 +30,13 @@ export function splitName(name) {
   return { base, tags };
 }
 
+// "VEN" + "197/166" -> "ven-197-166", the id riftcodex uses
+export const cardCode = (set, num) => `${set}-${num}`.toLowerCase().replace('/', '-');
+
 export function toCard(product, group, prices, art) {
   const ext = Object.fromEntries((product.extendedData || []).map(x => [x.name, x.value]));
   if (!ext.Number) return null; // sealed boxes and packs have no card number
-  const { base, tags } = splitName(product.name);
+  const { base, tags: words } = splitName(product.name), tags = words.filter(t => t !== ext.Number);
   if (/promo|judge/i.test(group.name) && !tags.some(t => /promo/i.test(t))) tags.push('Promo');
   const p = {};
   for (const x of prices) p[x.subTypeName === 'Foil' ? 'foil' : 'normal'] = x.marketPrice;
@@ -50,15 +53,17 @@ async function main() {
   let old = {};
   try { old = JSON.parse(await readFile(OUT, 'utf8')); } catch {}
 
-  const art = {};
+  const art = {}, byCode = {};
   for (const c of old.cards || []) if (c.a) art[c.id] = { artist: c.a, img: c.img };
   try {
     for (let page = 1, pages = 1; page <= pages; page++) {
       const r = await get(`https://api.riftcodex.com/cards?size=100&page=${page}`);
       pages = r.pages;
-      for (const c of r.items) if (c.tcgplayer_id) {
+      for (const c of r.items) {
         const u = c.media?.image_url;
-        art[c.tcgplayer_id] = { artist: c.media?.artist || '', img: u ? u + (u.includes('?') ? '&' : '?') + 'w=560&auto=format' : '' };
+        const a = { artist: c.media?.artist || '', img: u ? u + (u.includes('?') ? '&' : '?') + 'w=560&auto=format' : '' };
+        if (c.tcgplayer_id) art[c.tcgplayer_id] = a;
+        if (c.riftbound_id) byCode[c.riftbound_id.toLowerCase()] = a;
       }
     }
   } catch (e) { console.warn('Artist list unavailable today, keeping earlier artists:', e.message); }
@@ -69,7 +74,7 @@ async function main() {
     const products = (await get(`https://tcgcsv.com/tcgplayer/${RIFTBOUND}/${g.groupId}/products`)).results;
     const by = {};
     for (const p of (await get(`https://tcgcsv.com/tcgplayer/${RIFTBOUND}/${g.groupId}/prices`)).results) (by[p.productId] ??= []).push(p);
-    for (const p of products) { const c = toCard(p, g, by[p.productId] || [], art[p.productId]); if (c) cards.push(c); }
+    for (const p of products) { const num = p.extendedData?.find(x => x.name === 'Number')?.value || ''; const c = toCard(p, g, by[p.productId] || [], art[p.productId]?.artist ? art[p.productId] : byCode[cardCode(g.abbreviation, num)] || art[p.productId]); if (c) cards.push(c); }
   }
   if (cards.length < 300) throw new Error(`Only ${cards.length} cards came back, keeping yesterday's file`);
 

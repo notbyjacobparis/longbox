@@ -124,11 +124,13 @@ async function loadRift(force) {
   return rift;
 }
 const flat = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// how far a Riftbound printing is from the ordinary version, so plain names default to the ordinary card
+const fancy = p => p.tags.length + (/showcase|promo/i.test(p.rarity) ? 5 : 0) + (/promo|bundle/i.test(p.setName) ? 5 : 0);
 async function find(game, q) { // one result per card name
   if (DEMO) { const seen = {}; return DEMO.prints.filter(p => p.game === game && flat(p.name).includes(flat(q)) && !seen[p.oid] && (seen[p.oid] = 1)); }
   if (game === 'mtg') { const r = await scry(`/cards/search?q=${encodeURIComponent(q + ' game:paper')}&unique=cards&order=name`); return (r?.data || []).slice(0, 40).map(fromScry); }
   const all = await loadRift(), w = flat(q).split(' '), seen = new Map();
-  for (const p of all) { const hay = flat(p.name + ' ' + p.set + ' ' + p.num); if (w.every(x => hay.includes(x)) && (!seen.has(p.oid) || p.tags.length < seen.get(p.oid).tags.length)) seen.set(p.oid, p); }
+  for (const p of all) { const hay = flat(p.name + ' ' + p.set + ' ' + p.num); if (w.every(x => hay.includes(x)) && (!seen.has(p.oid) || fancy(p) < fancy(seen.get(p.oid)))) seen.set(p.oid, p); }
   return [...seen.values()].slice(0, 40);
 }
 const printCache = {};
@@ -150,7 +152,7 @@ const topOf = c => S.tops[c.game + ':' + c.oid];
 const isMax = c => c.maxed ?? (!!topOf(c)?.k && topOf(c).k === pk(c));
 function usePrint(c, p, fin) {
   for (const k of ['game', 'pid', 'oid', 'name', 'set', 'setName', 'num', 'rarity', 'artist', 'type', 'img', 'th', 'back', 'tags', 'fins', 'lang']) c[k] = p[k];
-  c.ppid = p.pid; c.est = false;
+  c.ppid = p.pid; c.est = false; c.typed = false;
   c.fin = p.fins.includes(fin || c.fin) ? fin || c.fin : p.fins[0];
   for (const f of p.fins) if (p.prices[f] != null) S.px[`${p.game}:${p.pid}:${f}`] = p.prices[f];
   return c;
@@ -165,7 +167,7 @@ async function refresh(force) {
     try { const r = await (await fetch('https://api.frankfurter.dev/v2/rate/usd/cad')).json(); if (r.rate > 0) S.rate = { v: r.rate, d: r.date }; } catch {}
     try {
       const m = new Map((await loadRift(true)).map(p => [p.pid, p]));
-      for (const c of S.cards) if (c.game === 'rift') { const p = m.get(c.ppid); if (p) { track(pk(c), p.prices[c.fin]); if (!c.artist) c.artist = p.artist; } }
+      for (const c of S.cards) if (c.game === 'rift') { const p = m.get(c.ppid); if (p) { track(pk(c), p.prices[c.fin]); if (p.artist && (!c.artist || c.typed)) { c.artist = p.artist; c.typed = false; } } }
     } catch { if (S.cards.some(c => c.game === 'rift')) bad = 'Riftbound'; }
     const want = {}; for (const c of S.cards) if (c.game === 'mtg') (want[c.ppid] ??= new Set()).add(c.fin);
     const ids = Object.keys(want);
@@ -472,11 +474,13 @@ function paintCard(keep) {
   <p class="lab" style="margin-top:12px">Printing and art${prints ? ` (${prints.length})` : ''}</p>${!prints ? '<p class="dim">Loading every printing…</p>' : prints.length ? `<div class="prints" id="prints">${l.map(p => { const v = p.prices[c.fin] ?? p.prices[p.fins[0]]; return `<button data-a="cPrint" data-v="${esc(p.pid)}" class="${p.pid === c.ppid ? 'on' : ''}">${cardHtml({ ...c, ...p }, { plain: 1, small: 1 })}<span style="display:block">${esc(p.setName)} ${esc(p.num)}</span>${p.tags.length ? `<b style="display:block">${esc(p.tags.join(', '))}</b>` : ''}<span class="num">${money(v)}</span></button>`; }).join('')}</div>` : '<p class="dim">Printings could not load. Check your signal and reopen this card.</p>'}
   <p class="lab" style="margin-top:8px">Finish</p><div class="wrap">${c.fins.map(k => chip('cFin', k, `${FINS[k]} ${money(S.px[`${c.game}:${c.ppid}:${k}`])}`, c.fin === k)).join('')}</div>
   <div class="two"><label class="f"><span>Language</span><select class="in" id="cLang">${opts(LANGS[c.lang] ? LANGS : { ...LANGS, [c.lang]: c.lang.toUpperCase() }, c.lang)}</select></label>${wish ? '' : `<label class="f"><span>Condition</span><select class="in" id="cCond">${opts(Object.fromEntries(CONDS.map(k => [k, k])), c.cond)}</select></label>`}</div>
+  ${c.typed || !c.artist ? `<label class="f"><span>Artist is not listed for this printing. Know it? Type it in</span><input class="in" id="cArtist" value="${esc(c.artist)}" maxlength="60" autocomplete="off"></label>` : ''}
   <div class="sw"><span>Copies</span><span class="step"><button class="round" data-a="cQty" data-v="-1" aria-label="One fewer">${ic('minus')}</button><b class="num">${c.qty}</b><button class="round" data-a="cQty" data-v="1" aria-label="One more">${ic('plus')}</button></span></div>
   ${wish ? '' : `${sw('cOwn', 'I own this', c.own)}${c.own ? sw('cSign', 'Signed', c.signed > 0) : ''}${c.own && c.signed && c.qty > 1 ? `<div class="sw"><span>How many are signed</span><span class="step"><button class="round" data-a="cSigned" data-v="-1" aria-label="One fewer signed">${ic('minus')}</button><b class="num">${c.signed}</b><button class="round" data-a="cSigned" data-v="1" aria-label="One more signed">${ic('plus')}</button></span></div>` : ''}${sw('cMax', 'Counts as my max version', isMax(c), top?.k ? `Priciest: ${esc(top.label)}, ${money(top.usd)}` : '')}${f?.kind === 'deck' ? sw('cSide', 'Sideboard', c.side) : ''}`}
   ${isNew ? `<button class="btn main wide" style="margin-top:20px" data-a="cAdd">Add to ${wish ? 'wishlist' : esc(f.name)}</button>` : `${wish ? `<label class="f"><span>Got it? Move it to a folder</span><select class="in" id="cMove"><option value="">Choose a folder</option>${opts(Object.fromEntries(S.folders.filter(x => x.game === c.game).map(x => [x.id, x.name])))}</select></label>` : `<div class="two"><label class="f"><span>Folder</span><select class="in" id="cMove">${opts(Object.fromEntries(S.folders.filter(x => x.game === c.game).map(x => [x.id, x.name])), c.folder)}</select></label><div class="f"><span>&nbsp;</span><button class="btn wide" data-a="cCover">Use as cover</button></div></div>`}<button class="btn wide" style="margin-top:16px" data-a="cDelete">Remove card</button>`}`, isNew ? null : save);
   if (keep) { $('#sheetBody').scrollTop = y; if ($('#prints') && x) $('#prints').scrollLeft = x; }
   $('#cLang').onchange = e => setLang(e.target.value);
+  if ($('#cArtist')) $('#cArtist').onchange = e => { const a = e.target.value.trim(); for (const x of [c, ...S.cards]) if (x.game === c.game && x.ppid === c.ppid && (x.typed || !x.artist)) { x.artist = a; x.typed = !!a; } save(); };
   if ($('#cCond')) $('#cCond').onchange = e => { c.cond = e.target.value; paintCard(1); };
   if ($('#cMove')) $('#cMove').onchange = e => { const to = e.target.value; if (!to) return; if (wish) { c.own = true; c.added = Date.now(); } c.folder = to; save(); shut(); toast(`Moved to ${folder(to).name}`); };
 }
@@ -514,10 +518,10 @@ async function lookup(g, rows) { // fills row.p
   if (DEMO) { for (const r of rows) r.p = DEMO.prints.find(p => p.game === g && flat(p.name) === flat(r.name)); return; }
   if (g === 'rift') {
     const all = await loadRift(), names = new Map();
-    for (const p of all) { const k = flat(p.name); if (!names.has(k) || p.tags.length < names.get(k).tags.length) names.set(k, p); }
+    for (const p of all) { const k = flat(p.name); if (!names.has(k) || fancy(p) < fancy(names.get(k))) names.set(k, p); }
     for (const r of rows) {
-      const code = r.name.match(/^([A-Za-z]{2,4})-(\d+)/), nm = flat(r.name.replace(/\([^)]*\)/g, ''));
-      const same = (p, s, n) => p.set.toLowerCase() === s.toLowerCase() && parseInt(p.num, 10) === parseInt(n, 10);
+      const code = r.name.match(/^([A-Za-z]{2,4})-(\w+\*?)/), nm = flat(r.name.replace(/\([^)]*\)/g, ''));
+      const bare = n => n.split(/[/-]/)[0].toLowerCase().replace(/^0+/, ''), same = (p, s, n) => p.set.toLowerCase() === s.toLowerCase() && bare(p.num) === bare(n);
       r.p = code ? all.find(p => same(p, code[1], code[2])) : (r.set && r.num && all.find(p => same(p, r.set, r.num) && flat(p.name) === nm)) || names.get(nm);
     }
     return;
